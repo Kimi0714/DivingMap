@@ -1,0 +1,502 @@
+# @file SConstruct
+# @brief SCons build script for the DivingMap backend: installs the third-party dependencies through vcpkg,
+#        then builds the server, the unit tests and the compilation database.
+#
+#   scons                 # install the third-party dependencies, then build the debug server
+#   scons build=release   # build the release variant
+#   scons test            # build and run the unit tests
+#   scons video=1         # compile the video module (src/videos/) in; it needs ffmpeg at run time
+#   scons cxx=/opt/homebrew/bin/g++-16
+#                         # choose the compiler (a full path is recommended): the third-party dependencies
+#                         # are built with it too, and each compiler gets its own separate directories
+#   scons deps=0          # skip the dependency check (saves a few seconds when the dependencies are known
+#                         # to be unchanged)
+#   scons -c              # clean
+#
+# The third-party dependencies are installed by vcpkg in manifest mode (the manifest is vcpkg.json). Every
+# scons run first lets vcpkg check them: packages that are already installed are skipped, and only missing
+# ones, or ones whose manifest entry changed, are compiled, so a normal run costs just a few extra seconds.
+
+import os
+import platform
+import re
+import shutil
+import subprocess
+import time
+
+# Everything this script prints to the terminal is English (ASCII) only: builds often run in CI, in
+# containers or on serial consoles, where the character encoding is uncertain and non-ASCII text would turn
+# into mojibake. Comments are not subject to this restriction.
+
+vars = Variables()
+vars.Add(EnumVariable("build", "build type", "debug", allowed_values=("debug", "release")))
+vars.Add("cxx", "C++ compiler, full path recommended (default: $CXX, then the system default)", "")
+vars.Add("cc", "C compiler for third-party C code (default: $CC, then derived from cxx)", "")
+vars.Add(BoolVariable("deps", "let vcpkg check and install third-party dependencies before building", True))
+vars.Add("triplet", "vcpkg triplet, overrides the one derived from platform and compiler", "")
+vars.Add(BoolVariable("video", "build the video module (upload + ffmpeg poster/preview/playback)", False))
+
+# The messages of the compiler and of vcpkg are pinned to English as well instead of following the system
+# language.
+build_environ = dict(os.environ)
+if "LC_ALL" in build_environ:
+    # LC_ALL overrides LC_MESSAGES, so replace it with LC_CTYPE, which only controls the character set.
+    build_environ.setdefault("LC_CTYPE", build_environ.pop("LC_ALL"))
+build_environ["LC_MESSAGES"] = "C"
+build_environ.pop("LANGUAGE", None)
+
+env = Environment(variables=vars, ENV=build_environ, tools=["default", "compilation_db"])
+Help(vars.GenerateHelpText(env))
+
+
+def info(key, value):
+    """Print one line of the configuration summary.
+
+    @param key Label shown in the left column; an empty string continues the previous entry (no colon).
+    @param value Text shown after the label.
+    """
+    print(f"  {key:<15}{':' if key else ' '} {value}")
+
+
+def fail(*lines):
+    """Print an error message and abort the build with exit status 1.
+
+    @param lines Message lines; the first is prefixed with "ERROR: ", the rest are indented to align with it.
+    @return Does not return: calls SCons' Exit(1).
+    """
+    print()
+    for index, line in enumerate(lines):
+        print(("ERROR: " if index == 0 else "       ") + line)
+    Exit(1)
+
+
+def shown(path):
+    """Shorten a path for display.
+
+    A path inside the repository is shown relative to the current directory, which is shorter; a path
+    outside it is left unchanged.
+
+    @param path Path to display.
+    @return The relative path if it lies inside the repository, otherwise the path as given.
+    """
+    relative = os.path.relpath(path)
+    return path if relative.startswith("..") else relative
+
+is_debug = env["build"] == "debug"
+# In these two cases (clean and help) the dependencies are not needed and must not be touched.
+only_housekeeping = GetOption("clean") or GetOption("help")
+
+
+# ---- Compiler ----
+#
+# The binary interface of the C++ standard library differs between compilers (Apple clang uses libc++, GCC
+# uses libstdc++), so a Drogon built with one compiler cannot be linked with code built by another.
+# The rule here is therefore: whichever compiler builds our own code also builds the third-party
+# dependencies, and each compiler keeps its dependencies and build output in directories of its own, so
+# switching back and forth never overwrites anything.
+
+
+def platform_triplet():
+    """Map the host machine and operating system to the names vcpkg uses in triplets.
+
+    @return A tuple (arch, system), e.g. ("arm64", "osx") or ("x64", "linux"). Raises KeyError on a host
+            that is not in the tables.
+    """
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "AMD64": "x64"}[platform.machine()]
+    system = {"Darwin": "osx", "Linux": "linux"}[platform.system()]
+    return arch, system
+
+
+def guess_c_compiler(cxx):
+    """Derive the matching C compiler from a C++ compiler command.
+
+    g++-16 -> gcc-16, clang++-18 -> clang-18, c++ -> cc. The directory part is kept unchanged.
+
+    @param cxx C++ compiler command, either a bare name or a path.
+    @return The C compiler command, or None if the name matches none of the known patterns.
+    """
+    directory, name = os.path.split(cxx)
+    for cxx_name, c_name in (("clang++", "clang"), ("g++", "gcc"), ("c++", "cc")):
+        if cxx_name in name:
+            return os.path.join(directory, name.replace(cxx_name, c_name))
+    return None
+
+
+def describe_compiler(role, command):
+    """Check that a compiler can be run and return the first line of its --version output.
+
+    If it cannot be run, report the error and exit right here, instead of letting an obscure CMake error
+    surface halfway through building the third-party dependencies.
+
+    @param role Which compiler this is ("C++" or "C"); only used in the error message.
+    @param command Compiler command, either a bare name or a path.
+    @return The first line of the `--version` output, stripped.
+    """
+    try:
+        result = subprocess.run([command, "--version"], capture_output=True, text=True)
+    except OSError as error:
+        result = None
+        reason = error.strerror
+    else:
+        reason = (result.stderr.strip().splitlines() or [f"exit code {result.returncode}, no output"])[-1]
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        fail(
+            f"cannot run the {role} compiler: {command}",
+            f"command : {command} --version",
+            f"reason  : {reason}",
+            f"PATH    : {os.environ.get('PATH', '')}",
+            "Check the name or path. A full path is recommended, e.g. scons cxx=/opt/homebrew/bin/g++-16",
+        )
+    return result.stdout.splitlines()[0].strip()
+
+
+def compiler_label(cxx, version_line):
+    """Give the compiler a short name such as gcc16 or clang18, used in directory names and the triplet name.
+
+    @param cxx C++ compiler command; it is run with -dumpversion to obtain the major version.
+    @param version_line First line of the compiler's --version output; decides between "clang" and "gcc".
+    @return Family plus major version, lower case, restricted to the characters a-z and 0-9.
+    """
+    family = "clang" if "clang" in version_line.lower() else "gcc"
+    major = subprocess.run([cxx, "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
+    return re.sub(r"[^a-z0-9]", "", f"{family}{major}".lower())
+
+
+def print_compiler(role, command, version_line):
+    """Print a compiler and its version in the configuration summary.
+
+    @param role Which compiler this is ("C++" or "C").
+    @param command Compiler command exactly as it was given.
+    @param version_line First line of the compiler's --version output.
+    """
+    # When a name rather than a path was given, also say where it currently resolves to: the same name can
+    # be a different program on another machine or under another PATH.
+    located = shutil.which(command)
+    where = f"  (found in PATH: {located})" if located and located != command else ""
+    info(f"{role} compiler", f"{command}{where}")
+    info("", version_line)
+
+
+# The compiler is used exactly as the user wrote it (a name or a path both work) and is not rewritten into
+# another form here: what is handed to SCons and what is written into the vcpkg toolchain file is the very
+# string from the command-line argument (or the environment variable).
+cxx = env["cxx"] or os.environ.get("CXX", "")
+cxx_source = "cxx= argument" if env["cxx"] else "CXX environment variable" if cxx else "system default"
+arch, system = platform_triplet()
+
+print("---- DivingMap backend: build configuration ----")
+info("build type", env["build"])
+info("host", f"{platform.system()} {platform.release()} {platform.machine()}")
+
+if cxx:
+    cc = env["cc"] or os.environ.get("CC", "") or guess_c_compiler(cxx)
+    if not cc:
+        fail(f"cannot derive the C compiler from '{cxx}'", "Pass it explicitly: scons cxx=... cc=...")
+    env["CXX"], env["CC"] = cxx, cc
+
+    # The compiler has to be queried even when cleaning (scons -c): the name of the output directory is
+    # determined by its family and version.
+    cxx_version = describe_compiler("C++", cxx)
+    cc_version = describe_compiler("C", cc)
+    print_compiler("C++", cxx, cxx_version)
+    print_compiler("C", cc, cc_version)
+    info("compiler from", cxx_source)
+    label = compiler_label(cxx, cxx_version)
+
+    triplet = env["triplet"] or f"{arch}-{system}-{label}"
+    # Dependency directory and output directory dedicated to this compiler.
+    deps_root = Dir(f"vcpkg_installed-{label}")
+    build_dir = f"build/{env['build']}-{label}"
+else:
+    # No compiler given: use the system default compiler that SCons found; the triplets shipped with vcpkg
+    # use the system default as well.
+    cc = None
+    if not only_housekeeping:
+        print_compiler("C++", env["CXX"], describe_compiler("C++", env["CXX"]))
+        info("compiler from", "system default (no cxx= given)")
+        info("", "NOTE: passing the compiler explicitly is recommended, e.g. scons cxx=/usr/bin/clang++")
+    triplet = env["triplet"] or f"{arch}-{system}"
+    deps_root = Dir("vcpkg_installed")
+    build_dir = f"build/{env['build']}"
+
+
+# ---- Third-party dependencies ----
+
+vcpkg_root = os.environ.get("VCPKG_ROOT") or Dir(".vcpkg").abspath
+vcpkg_exe = os.path.join(vcpkg_root, "vcpkg")
+
+
+def write_if_changed(path, content):
+    """Write a text file only if its content would change.
+
+    The file is left untouched when the content is the same: vcpkg decides from the file content whether
+    the dependencies have to be rebuilt.
+
+    @param path Path of the file; missing parent directories are created.
+    @param content Full text the file should contain (written as UTF-8).
+    """
+    try:
+        with open(path, encoding="utf-8") as file:
+            if file.read() == content:
+                return
+    except FileNotFoundError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(content)
+
+
+def write_compiler_triplet(directory):
+    """Generate a vcpkg triplet and the matching CMake toolchain file for the chosen compiler.
+
+    The triplet tells vcpkg the target platform and the linkage; the toolchain file tells the build system
+    of every dependency which compiler to use. At its end the toolchain file includes the platform
+    toolchain that ships with vcpkg, so all other settings stay the same as in the default case.
+
+    @param directory Directory that receives `<triplet>.cmake` and `<triplet>-toolchain.cmake`.
+    """
+    cmake_system = {"osx": "Darwin", "linux": "Linux"}[system]
+    toolchain_name = f"{triplet}-toolchain.cmake"
+    # The reference between the two files and the one to the vcpkg directory are written as paths relative
+    # to the file's own location, so the file content carries no directory names of this machine.
+    here = "${CMAKE_CURRENT_LIST_DIR}"
+    vcpkg_from_here = os.path.relpath(vcpkg_root, directory)
+
+    lines = [
+        "# 由 SConstruct 生成，不要手工修改。",
+        f"set(VCPKG_TARGET_ARCHITECTURE {arch})",
+        "set(VCPKG_CRT_LINKAGE dynamic)",
+        "set(VCPKG_LIBRARY_LINKAGE static)",
+        f"set(VCPKG_CMAKE_SYSTEM_NAME {cmake_system})",
+    ]
+    if system == "osx":
+        lines.append(f"set(VCPKG_OSX_ARCHITECTURES {arch})")
+    lines.append(f'set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "{here}/{toolchain_name}")')
+    write_if_changed(os.path.join(directory, f"{triplet}.cmake"), "\n".join(lines) + "\n")
+
+    # The compiler is written as the very string given on the scons command line (or in the environment
+    # variable), without any conversion.
+    write_if_changed(
+        os.path.join(directory, toolchain_name),
+        "# 由 SConstruct 生成，不要手工修改。\n"
+        f'set(CMAKE_C_COMPILER "{cc}" CACHE FILEPATH "" FORCE)\n'
+        f'set(CMAKE_CXX_COMPILER "{cxx}" CACHE FILEPATH "" FORCE)\n'
+        f'include("{here}/{vcpkg_from_here}/scripts/toolchains/{system}.cmake")\n',
+    )
+
+
+# When installing the dependencies fails, this many trailing lines of the vcpkg output are printed straight
+# to the terminal; the complete output is in the log file.
+failure_log_lines = 60
+
+
+def install_dependencies():
+    """Let vcpkg check the third-party dependencies and install whatever is missing or out of date.
+
+    Sets up vcpkg itself on the first build, generates the compiler-specific triplet when a compiler was
+    given, writes the complete vcpkg output to build/vcpkg-install.log and shows only progress lines on the
+    terminal. On failure it prints the tail of the log and aborts the build through fail().
+    """
+    if not os.access(vcpkg_exe, os.X_OK):
+        # First build: set up vcpkg itself.
+        if subprocess.call(["scripts/bootstrap.sh", "--vcpkg-only"], cwd=Dir(".").abspath) != 0:
+            fail("could not set up vcpkg", "command : scripts/bootstrap.sh --vcpkg-only", "See its output above.")
+
+    command = [vcpkg_exe, "install", f"--triplet={triplet}", f"--x-install-root={deps_root.abspath}"]
+    if cxx:
+        triplet_dir = Dir("build/vcpkg-triplets").abspath
+        write_compiler_triplet(triplet_dir)
+        command.append(f"--overlay-triplets={triplet_dir}")
+
+    # Do not pass the CC / CXX environment variables on to vcpkg. The compiler for the target platform is
+    # already written into the toolchain file; if the two variables stayed, they would additionally affect
+    # the build tools vcpkg compiles for itself, with the result that the same compiler given as an argument
+    # and given through the environment counts as two configurations and the dependencies are rebuilt for
+    # nothing.
+    vcpkg_env = {key: value for key, value in build_environ.items() if key not in ("CC", "CXX")}
+
+    log_path = os.path.join(Dir("build").abspath, "vcpkg-install.log")
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+
+    print("---- third-party dependencies (vcpkg) ----")
+    info("command", " ".join(shown(part) if os.path.isabs(part) else part for part in command))
+    info("log", shown(log_path))
+
+    # The complete vcpkg output goes into the log file; the terminal only shows the lines that reveal
+    # progress: which package (n of m) is being installed, which step that package has reached
+    # (configuring / building / installing) and how long each package took.
+    # When all dependencies are already in place none of these lines appear, only the one-line summary at
+    # the end.
+    started = time.monotonic()
+    current_package = None
+    current_step = None
+    with open(log_path, "w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            command,
+            cwd=Dir(".").abspath,
+            env=vcpkg_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+        for line in process.stdout:
+            log.write(line)
+            log.flush()
+            line = line.rstrip()
+            if re.match(r"Installing \d+/\d+ ", line):
+                current_package, current_step = line, None
+                print(f"  [deps] {line}", flush=True)
+            elif re.match(r"-- (Configuring|Building|Performing post-build validation)", line):
+                current_step = line[3:]
+                print(f"  [deps]     {current_step}", flush=True)
+            elif line.startswith(("Elapsed time to handle", "Total install time", "error:", "CMake Error")):
+                print(f"  [deps] {line}", flush=True)
+        process.wait()
+    elapsed = time.monotonic() - started
+
+    if process.returncode != 0:
+        with open(log_path, encoding="utf-8", errors="replace") as log:
+            lines = log.read().splitlines()
+        print()
+        print(f"---- vcpkg output, last {min(len(lines), failure_log_lines)} of {len(lines)} lines ----")
+        print("\n".join(lines[-failure_log_lines:]))
+        print("---- end of vcpkg output ----")
+        fail(
+            f"vcpkg install failed after {elapsed:.0f}s (exit code {process.returncode})",
+            f"triplet      : {triplet}",
+            f"package      : {current_package or '(none started: the failure is in vcpkg setup or the manifest)'}",
+            f"step         : {current_step or '(not reached)'}",
+            f"full output  : {shown(log_path)}",
+            f"package logs : {shown(os.path.join(vcpkg_root, 'buildtrees'))}/<package>/*.log",
+            "The files named after 'See logs for more information' above hold the compiler output.",
+        )
+    info("result", f"ok, {'up to date' if current_package is None else 'packages installed'} ({elapsed:.1f}s)")
+
+
+if env["deps"] and not only_housekeeping:
+    install_dependencies()
+
+vcpkg_dir = deps_root.Dir(triplet)
+# vcpkg puts the debug variant of the libraries under debug/lib; the headers are shared by both variants.
+vcpkg_lib = vcpkg_dir.Dir("debug/lib") if is_debug else vcpkg_dir.Dir("lib")
+
+if not only_housekeeping and not os.path.isdir(vcpkg_dir.Dir("include").abspath):
+    fail(
+        f"third-party dependencies not found: {vcpkg_dir}/include",
+        "Run scons again without deps=0 so that vcpkg installs them.",
+    )
+
+env.Append(
+    CXXFLAGS=["-std=c++20"],
+    # Third-party headers are brought in with -isystem so that their warnings do not drown out our own.
+    CCFLAGS=["-Wall", "-Wextra", "-Wpedantic", "-g", "-isystem", vcpkg_dir.Dir("include").abspath],
+    CPPPATH=["#src"],
+)
+env.Append(CCFLAGS=["-O0"] if is_debug else ["-O2"], CPPDEFINES=[] if is_debug else ["NDEBUG"])
+
+# vcpkg builds static libraries by default and Drogon does not provide a pkg-config file, so every .a in
+# the install directory is linked directly: the linker only pulls out the object files that are used.
+third_party_libs = Glob(str(vcpkg_lib) + "/*.a")
+
+if platform.system() == "Darwin":
+    # Apple's ld resolves symbols across all static libraries repeatedly, so their order does not matter.
+    env.Append(LIBS=third_party_libs)
+    env.Append(FRAMEWORKS=["CoreFoundation", "SystemConfiguration", "Security"])
+    env.Append(LIBS=["resolv"])
+else:
+    # GNU ld resolves in a single pass in command-line order; --start-group makes it search the libraries
+    # repeatedly.
+    env.Append(
+        _LIBFLAGS=" -Wl,--start-group "
+        + " ".join(str(lib) for lib in third_party_libs)
+        + " -Wl,--end-group"
+    )
+    # libuuid comes from vcpkg (one of the .a files in the group above), not from the system.
+    env.Append(LIBS=["pthread", "dl"])
+
+env.VariantDir(build_dir, ".", duplicate=0)
+
+# ---- Optional modules ----
+#
+# Each optional module occupies one directory under src/, with its tests in tests/<name>_*.cpp. While the
+# switch is off these files take no part in the build at all; when it is on they are compiled in and, in
+# addition, a macro is defined for the compiler. The few lines in the main program that start the module
+# are compiled or not depending on this macro (see src/feature_flags.h and src/main.cpp).
+optional_modules = {
+    # switch name: (directory under src, test file name prefix, macro)
+    "video": ("videos", "video_", "DIVINGMAP_ENABLE_VIDEO"),
+}
+disabled_dirs = set()
+disabled_test_prefixes = []
+for option, (directory, test_prefix, define) in optional_modules.items():
+    if env[option]:
+        env.Append(CPPDEFINES=[define])
+    else:
+        disabled_dirs.add(directory)
+        disabled_test_prefixes.append(test_prefix)
+
+print("---- build ----")
+info("modules", ", ".join(f"{name}={'on' if env[name] else 'off'}" for name in optional_modules))
+info("triplet", triplet)
+info("dependencies", str(vcpkg_dir))
+info("output dir", build_dir)
+info("flags", " ".join(str(flag) for flag in env["CXXFLAGS"] + env["CCFLAGS"] if str(flag) != "-isystem" and not os.path.isabs(str(flag))))
+info("defines", " ".join(env["CPPDEFINES"]) or "(none)")
+print("------------------------------------------------", flush=True)
+
+# All sources except main.cpp are built into one static library shared by the server and the tests.
+core_sources = [
+    s
+    for s in Glob(f"{build_dir}/src/*.cpp") + Glob(f"{build_dir}/src/*/*.cpp")
+    if s.name != "main.cpp" and s.dir.name not in disabled_dirs
+]
+core = env.StaticLibrary(f"{build_dir}/divingmap_core", core_sources)
+
+server = env.Program(f"{build_dir}/divingmap-server", [f"{build_dir}/src/main.cpp", core])
+
+test_env = env.Clone()
+test_env.Prepend(LIBS=[vcpkg_lib.Dir("manual-link").File("libCatch2Maind.a" if is_debug else "libCatch2Main.a")])
+test_sources = [
+    s for s in Glob(f"{build_dir}/tests/*.cpp") if not any(s.name.startswith(p) for p in disabled_test_prefixes)
+]
+tests = test_env.Program(f"{build_dir}/divingmap-tests", test_sources + [core])
+test_env.AlwaysBuild(test_env.Alias("test", tests, tests[0].abspath))
+
+# For clangd and similar tools.
+compdb = env.CompilationDatabase("compile_commands.json")
+
+Default(server, compdb)
+
+
+# ---- Summary of build failures ----
+#
+# In a parallel build (-j) the output of the failing command may long since have been pushed off the screen
+# by other output, so the failures are listed once more at the end: which file, the exit status and the
+# complete command line.
+
+
+def report_build_failures():
+    """Print a summary of every failed build step; registered with atexit so it runs when scons finishes.
+
+    Prints nothing when the build succeeded.
+    """
+    from SCons.Script import GetBuildFailures
+
+    failures = GetBuildFailures()
+    if not failures:
+        return
+    print()
+    print(f"---- {len(failures)} build step(s) failed ----")
+    for failure in failures:
+        print(f"ERROR: {failure.node}")
+        print(f"       reason  : {failure.errstr} (status {failure.status})")
+        if failure.command:
+            command = failure.command if isinstance(failure.command, str) else " ".join(map(str, failure.command))
+            print(f"       command : {command}")
+    print("The compiler messages are above, right after the same command line.")
+
+
+import atexit
+
+atexit.register(report_build_failures)

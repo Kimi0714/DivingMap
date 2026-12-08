@@ -1,0 +1,108 @@
+# CodeQL: GitHub's semantic code analysis (data-flow based security and quality queries).
+#
+# Unlike the jobs in static-check.yml, findings do not fail the run: they are listed under the
+# repository's "Security" tab ("Code scanning"). The run itself only fails when the analysis cannot be
+# carried out, for example when the backend does not build.
+#
+# CodeQL is free for public repositories. If this repository is made private, the upload step fails
+# unless GitHub Code Security is enabled for it; remove this workflow in that case.
+name: CodeQL
+
+# Only pushes of commits start it. Pushing a tag does not: the tagged commit was already analysed when it
+# was pushed, and tags are handled by release.yml.
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    # The first C++ run compiles every third-party dependency; later runs restore them from the cache.
+    timeout-minutes: ${{ matrix.language == 'c-cpp' && 90 || 20 }}
+    permissions:
+      contents: read
+      # Needed to upload the results to code scanning.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # C++ has to be compiled while CodeQL watches the compiler.
+          - language: c-cpp
+            build-mode: manual
+          # Frontend sources and configuration files; no build needed.
+          - language: javascript-typescript
+            build-mode: none
+          # backend/SConstruct and backend/scripts/*.py.
+          - language: python
+            build-mode: none
+          # The workflow files themselves.
+          - language: actions
+            build-mode: none
+    env:
+      # The compiler is named explicitly, as backend/README.md recommends.
+      CXX: /usr/bin/clang++
+      CC: /usr/bin/clang
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        if: matrix.language == 'c-cpp'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            scons clang ninja-build pkg-config \
+            autoconf automake libtool bison flex linux-libc-dev curl zip unzip tar
+
+      # Shared with the backend job of static-check.yml (same key).
+      - name: Restore vcpkg binary cache
+        if: matrix.language == 'c-cpp'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('backend/vcpkg.json', 'backend/SConstruct') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      # Done before CodeQL starts watching: this target installs the third-party dependencies and compiles
+      # none of our own code, which keeps their sources out of the analysis and the build fast.
+      - name: Install third-party dependencies
+        if: matrix.language == 'c-cpp'
+        run: scons -C backend -Q video=1 compile_commands.json
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # Security queries plus the maintainability and reliability ones.
+          queries: security-and-quality
+
+      # The default target builds the server; "test" builds the unit tests and runs them (they need no
+      # database). Both are compiled so that CodeQL sees every source file.
+      - name: Build the backend (server and tests, video module included)
+        if: matrix.language == 'c-cpp'
+        run: |
+          scons -C backend -Q video=1
+          scons -C backend -Q video=1 test
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+      - name: Upload the vcpkg log when something failed
+        if: failure() && matrix.language == 'c-cpp'
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-vcpkg-install-log
+          path: backend/build/vcpkg-install.log
+          if-no-files-found: ignore

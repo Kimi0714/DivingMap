@@ -1,0 +1,957 @@
+/**
+ * @file index.css
+ * @brief Application stylesheet: page layout, the map area and its overlays, cards and forms, posts, the
+ * hover preview, the Discover sidebar, the account menu, and video.
+ *
+ * Imported after MapLibre's stylesheet (see main.tsx). The UI is dark; the base colours are the custom
+ * properties on :root.
+ */
+
+:root {
+  --bg: #0d0d0d;
+  --accent: #f5c518;
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "PingFang SC", sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 20px;
+  color: var(--accent);
+}
+
+.map-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.map {
+  position: absolute;
+  inset: 0;
+}
+
+.banner {
+  position: absolute;
+  /* Keep clear of the tool buttons at the top left. */
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgb(13 13 13 / 90%);
+  color: #f2f2f2;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.banner-error {
+  background: #7a1f1a;
+}
+
+button {
+  font: inherit;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #2a2a2a;
+  color: #f2f2f2;
+  cursor: pointer;
+}
+
+button.primary,
+.fab {
+  background: var(--accent);
+  color: #0d0d0d;
+  font-weight: 600;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.fab {
+  position: absolute;
+  left: 16px;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  box-shadow: 0 2px 8px rgb(0 0 0 / 50%);
+}
+
+.sheet {
+  position: absolute;
+  /* Sits above MapLibre's bottom-right controls and attribution. */
+  z-index: 3;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: min(100%, 420px);
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  border-radius: 16px 16px 0 0;
+  background: #1a1a1a;
+  color: #f2f2f2;
+  box-shadow: 0 -4px 16px rgb(0 0 0 / 50%);
+}
+
+/* Card that appears at the mouse click position: SiteCard computes the position and writes it into style;
+   only the appearance is handled here. */
+.sheet.sheet-floating {
+  bottom: auto;
+  transform: none;
+  width: min(calc(100% - 24px), 380px);
+  border-radius: 14px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 60%);
+}
+
+/* Pin that marks the picked position while a dive site is being added. */
+.draft-pin {
+  font-size: 30px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 60%));
+  pointer-events: none;
+  user-select: none;
+}
+
+/* A card with a list of posts can be very long: limit its height and scroll inside it. */
+.sheet-tall {
+  max-height: 75%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.sheet-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 12px;
+  font-size: 13px;
+  color: #999;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 10px;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #2ecc71;
+  color: #0d0d0d;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.badge-muted {
+  margin-left: 8px;
+  background: #444;
+  color: #ddd;
+  vertical-align: middle;
+}
+
+.form-actions-start {
+  justify-content: flex-start;
+  margin-top: 0;
+}
+
+.form-progress {
+  margin-right: auto;
+  font-size: 13px;
+  color: #999;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.sheet label.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sheet label.checkbox input {
+  width: auto;
+  margin: 0;
+}
+
+.photo-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.photo-thumb,
+.sheet label.photo-add {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  margin: 0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.photo-thumb button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 6px;
+  background: rgb(0 0 0 / 70%);
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.sheet label.photo-add {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1px dashed #555;
+  color: #ccc;
+  cursor: pointer;
+}
+
+.post-list {
+  margin-top: 16px;
+}
+
+.post {
+  padding: 12px 0;
+  border-top: 1px solid #333;
+}
+
+/* Title on the left, author and publication date on the right. */
+.post-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.post h3 {
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.post-byline,
+.post-facts {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #999;
+}
+
+.post-header .post-byline {
+  flex: none;
+  margin: 0;
+  text-align: right;
+}
+
+.post-content {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.post-photos {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.post-photos img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #2a2a2a;
+}
+
+.post-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+/* Deleting is not a frequent action: grey normally, red only on hover. */
+button.link.post-delete {
+  color: #777;
+  text-decoration: none;
+}
+
+button.link.post-delete:hover:not(:disabled) {
+  color: #ff6b6b;
+}
+
+.sheet label,
+.dialog label {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+  color: #ccc;
+}
+
+.sheet input,
+.sheet textarea,
+.dialog input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid #444;
+  border-radius: 8px;
+  background: #0d0d0d;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+
+.form-error {
+  margin: 8px 0 0;
+  color: #ff6b5e;
+  font-size: 13px;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 60%);
+}
+
+.dialog {
+  box-sizing: border-box;
+  width: min(100%, 360px);
+  padding: 20px;
+  border-radius: 16px;
+  background: #1a1a1a;
+  color: #f2f2f2;
+}
+
+.dialog h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.dialog .form-actions {
+  justify-content: space-between;
+}
+
+button.link {
+  padding: 0;
+  background: none;
+  color: #ccc;
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+button.small {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* Button with only an icon: make it square and the icon a little larger. */
+button.small.icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.app-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* The display: block set on inputs above overrides the hidden attribute; restore it here. */
+.sheet input[hidden] {
+  display: none;
+}
+
+/* The action buttons at the top of the card are aligned to the left. Placed after the .form-actions rule
+   so that it overrides that rule's default alignment. */
+.form-actions.form-actions-start {
+  justify-content: flex-start;
+  margin-top: 0;
+}
+
+/* ---- Hover preview ---- */
+
+/* The whole popup receives no mouse events: it is only a preview, and the mouse touching it should not
+   count as leaving the dive site. */
+.preview-popup {
+  pointer-events: none;
+  z-index: 2;
+}
+
+.preview-popup .maplibregl-popup-content {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #1a1a1a;
+  color: #f2f2f2;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 60%);
+}
+
+/* The popup's small triangle is drawn with borders, so which border colour has to change depends on the
+   side it points to. */
+.preview-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.preview-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.preview-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: #1a1a1a;
+}
+
+.preview-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.preview-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.preview-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: #1a1a1a;
+}
+
+.preview-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: #1a1a1a;
+}
+
+.preview-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: #1a1a1a;
+}
+
+.preview {
+  min-width: 180px;
+  font-size: 13px;
+}
+
+.preview-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.preview-note {
+  margin-top: 6px;
+  color: #999;
+  font-size: 12px;
+}
+
+.preview-post {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #333;
+}
+
+.preview-post-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-post-title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-post-meta {
+  margin-top: 2px;
+  color: #999;
+  font-size: 12px;
+}
+
+.preview-post-snippet {
+  margin-top: 4px;
+  color: #ccc;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.preview-post-photo {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #2a2a2a;
+}
+
+/* ---- Tool buttons at the top left of the map ---- */
+
+.map-tools {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.map-tools button {
+  background: rgb(13 13 13 / 90%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 50%);
+}
+
+.map-tools button.active {
+  background: var(--accent);
+  color: #0d0d0d;
+  font-weight: 600;
+}
+
+/* ---- Discover ---- */
+
+/* The Discover panel is a sidebar attached to the left edge. It takes the full height of the map area, and
+   its content scrolls inside it when there is a lot of it. */
+.map-wrap {
+  --sidebar-width: 380px;
+}
+
+.sheet.discover-panel {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--sidebar-width);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform: none;
+  border-right: 1px solid #2a2a2a;
+  border-radius: 0;
+  box-shadow: 4px 0 16px rgb(0 0 0 / 50%);
+}
+
+/* While the sidebar is open, the map and the buttons on the left move to its right instead of being
+   covered by it. */
+@media (min-width: 601px) {
+  .with-sidebar .map {
+    left: var(--sidebar-width);
+  }
+
+  .with-sidebar .map-tools {
+    left: calc(var(--sidebar-width) + 12px);
+  }
+
+  .with-sidebar .fab {
+    left: calc(var(--sidebar-width) + 16px);
+  }
+
+  /* The banner at the top stays centred on the map area. */
+  .with-sidebar .banner {
+    left: calc(50% + var(--sidebar-width) / 2);
+  }
+}
+
+/* When the screen is too narrow for a sidebar, fall back to a card that rises from the bottom; the map
+   does not move. */
+@media (max-width: 600px) {
+  .sheet.discover-panel {
+    top: auto;
+    width: 100%;
+    max-height: 75%;
+    border-right: 0;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 16px rgb(0 0 0 / 50%);
+  }
+}
+
+.discover-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* The right side is left free for the close button. */
+  padding-right: 36px;
+}
+
+.discover-site {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #2a2a2a;
+}
+
+.discover-site header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.discover-site h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.discover-site .sheet-meta {
+  margin-bottom: 8px;
+}
+
+.discover-post {
+  margin-bottom: 12px;
+}
+
+.discover-post h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.discover-post-content {
+  /* At most three lines of content; the full text is read after clicking "go and see". */
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 4px 0 0;
+  color: #ccc;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.discover-photos {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.discover-photos img {
+  width: 96px;
+  height: 72px;
+  border-radius: 8px;
+  background: #2a2a2a;
+  object-fit: cover;
+}
+
+.discover-photos-more {
+  color: #999;
+  font-size: 13px;
+}
+
+/* Irreversible action (deleting a dive site). */
+button.danger {
+  margin-left: auto;
+  background: none;
+  color: #ff6b5e;
+}
+
+/* ---- Avatar and account menu at the top right ---- */
+
+.account {
+  position: relative;
+}
+
+.avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  /* The background colour is computed from the nickname and set through style in the component. */
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+button.avatar {
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 15%);
+  transition: box-shadow 0.15s;
+}
+
+button.avatar:hover,
+button.avatar[aria-expanded="true"] {
+  box-shadow: 0 0 0 3px rgb(255 255 255 / 25%);
+}
+
+.avatar-large {
+  width: 40px;
+  height: 40px;
+  font-size: 18px;
+}
+
+.account-menu {
+  position: absolute;
+  /* Sits above the map and its controls. */
+  z-index: 10;
+  top: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: 260px;
+  padding: 8px;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  background: #161b22;
+  color: #f2f2f2;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 60%);
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+}
+
+.account-identity-text {
+  min-width: 0;
+}
+
+.account-nickname,
+.account-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-nickname {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.account-email {
+  color: #8b949e;
+  font-size: 12px;
+}
+
+.account-stats {
+  display: flex;
+  margin: 0;
+  padding: 8px 0;
+  border-top: 1px solid #30363d;
+  border-bottom: 1px solid #30363d;
+}
+
+.account-stats div {
+  flex: 1;
+  text-align: center;
+}
+
+.account-stats dt {
+  color: #8b949e;
+  font-size: 12px;
+}
+
+.account-stats dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-menu-item {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: none;
+  font-size: 14px;
+  text-align: left;
+}
+
+.account-menu-item:hover {
+  background: #30363d;
+}
+
+/* ---- Video (appears only when the backend supports it) ---- */
+
+.video-picker {
+  margin-top: 8px;
+}
+
+.sheet label.video-add {
+  display: inline-block;
+  margin-top: 0;
+  padding: 6px 12px;
+  border: 1px dashed #555;
+  border-radius: 8px;
+  color: #ccc;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.video-picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.video-picked-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-picked-size {
+  flex: none;
+  color: #999;
+}
+
+.post-videos {
+  margin-top: 8px;
+}
+
+.post-video {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* Frame shared by the poster, the player and the "processing" placeholder: full width, height following
+   the video's aspect ratio, so that a portrait video does not get too tall. */
+.video-frame {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  border-radius: 8px;
+  background: #000;
+  object-fit: contain;
+}
+
+button.video-cover {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+}
+
+.video-cover img,
+.video-cover video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.video-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  font-size: 18px;
+  /* The triangle's visual centre of gravity is left of centre; nudging it right makes it look centred. */
+  padding-left: 3px;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.15s;
+}
+
+/* While the preview plays, fade the play button so that it does not block the picture. */
+.video-cover:hover .video-play {
+  opacity: 0.35;
+}
+
+.video-duration {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  aspect-ratio: 16 / 9;
+  padding: 12px;
+  background: #242424;
+  color: #999;
+  font-size: 13px;
+  text-align: center;
+}
+
+.video-failed {
+  color: #ff8a8a;
+}
+
+.video-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #555;
+  border-top-color: #ccc;
+  border-radius: 50%;
+  animation: video-spin 0.9s linear infinite;
+}
+
+@keyframes video-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

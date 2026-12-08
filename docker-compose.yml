@@ -1,0 +1,89 @@
+# @file docker-compose.yml
+# @brief Services the backend needs for local development: PostGIS, S3-compatible storage, migrations.
+#
+# Local development dependencies. The accounts and passwords are for development on this machine only.
+#
+#   docker compose up -d                      # start PostGIS and the object storage, and create the photo bucket
+#   docker compose run --rm --build migrate up        # run the database migrations
+#   docker compose run --rm --build migrate status    # show the migration status
+#   docker compose run --rm --build migrate rollback  # roll back the most recent migration
+
+services:
+  db:
+    # The official postgis/postgis image has no arm64 variant; this one is a multi-architecture build of the
+    # same Dockerfiles.
+    image: imresamu/postgis:17-3.5
+    environment:
+      POSTGRES_USER: divingmap
+      POSTGRES_PASSWORD: divingmap
+      POSTGRES_DB: divingmap
+    ports:
+      - "5432:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U divingmap -d divingmap"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # S3-compatible object storage that holds the photos of trip reports. The official MinIO image has been
+  # removed from Docker Hub, so SeaweedFS is used here; the backend only relies on standard S3 presigned
+  # URLs, so switching to another implementation needs no code change.
+  storage:
+    image: chrislusf/seaweedfs:latest
+    command: server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=9000 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "9000:9000" # S3 API
+    volumes:
+      - storage-data:/data
+    configs:
+      - source: s3-identities
+        target: /etc/seaweedfs/s3.json
+
+  # One-off job: once the storage is up, create the bucket that holds the photos (skipped if it already
+  # exists). The bucket stays private; uploads and reads both go through presigned URLs issued by the backend.
+  storage-init:
+    image: chrislusf/seaweedfs:latest
+    depends_on:
+      - storage
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until echo "s3.bucket.list" | weed shell -master=storage:9333 > /tmp/buckets 2>/dev/null; do sleep 1; done
+        grep -q divingmap /tmp/buckets || echo "s3.bucket.create -name divingmap" | weed shell -master=storage:9333
+
+  migrate:
+    # The migration files are baked into the image instead of mounting the directory, so nothing depends on
+    # Docker Desktop's file sharing settings. The price is that every run needs --build and that new
+    # migration files have to be created by hand (see backend/README.md).
+    build:
+      context: ./backend/db
+      dockerfile_inline: |
+        FROM ghcr.io/amacneil/dbmate:2
+        COPY migrations /db/migrations
+    profiles: ["tools"]
+    environment:
+      DATABASE_URL: postgres://divingmap:divingmap@db:5432/divingmap?sslmode=disable
+      DBMATE_NO_DUMP_SCHEMA: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+
+configs:
+  s3-identities:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "divingmap",
+            "credentials": [{ "accessKey": "divingmap", "secretKey": "divingmap-secret" }],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+          }
+        ]
+      }
+
+volumes:
+  db-data:
+  storage-data:

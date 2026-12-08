@@ -1,0 +1,53 @@
+# Static analysis configuration for the DivingMap backend (see ci/static_check.sh).
+#
+# Check groups:
+#   clang-analyzer-*  path-sensitive analysis: null dereferences, leaks, use-after-move, ...
+#   bugprone-*        code patterns that are usually mistakes
+#   performance-*     needless copies and similar
+#   portability-*     constructs that behave differently across platforms
+#   misc-*, modernize-*, cppcoreguidelines-*, readability-*: a hand-picked subset, listed one by one
+#
+# Switched off, and why:
+#   bugprone-easily-swappable-parameters      fires on every (width, height) or (west, south, ...) signature
+#   bugprone-exception-escape                 fires on main() and on coroutines, where Drogon handles it
+#   bugprone-signed-bitwise                   POSIX flags (poll's revents, POLLIN, ...) are signed by definition
+#   bugprone-throwing-static-initialization   std::string constants at namespace scope in the tests
+#   bugprone-random-generator-seed            the tests seed with a constant on purpose, to be reproducible
+#   clang-analyzer-optin.core.EnumCastOutOfRange  reported inside Catch2's own headers
+#   performance-enum-size                     saving three bytes per enum is not worth a base type everywhere
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-signed-bitwise,
+  -bugprone-throwing-static-initialization,
+  -bugprone-random-generator-seed,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  performance-*,
+  portability-*,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  misc-throw-by-value-catch-by-reference,
+  misc-misplaced-const,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-make-unique,
+  modernize-make-shared,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+  cppcoreguidelines-pro-type-const-cast,
+  readability-misleading-indentation,
+  readability-redundant-smartptr-get,
+  readability-container-contains,
+  readability-identifier-naming,
+  -performance-enum-size
+# readability-identifier-naming checks only what is configured here: private member functions start with
+# an underscore (`_presign`). Such a name is reserved only in the global namespace, not inside a class.
+CheckOptions:
+  readability-identifier-naming.PrivateMethodPrefix: '_'
+# Every finding fails the check: a warning that may be ignored is a warning nobody reads.
+WarningsAsErrors: '*'
+# Report findings in our own headers; third-party headers come in through -isystem and stay silent.
+HeaderFilterRegex: '(^|/)(src|tests)/'

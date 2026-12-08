@@ -1,0 +1,102 @@
+# Release: pushing a tag such as v0.1.0 builds the backend server in release mode and publishes it as a
+# GitHub release of that tag.
+#
+#   git tag v0.1.0
+#   git push origin v0.1.0
+#
+# The release gets two files:
+#   divingmap-server-<tag>-linux-x86_64.tar.gz          the server binary (stripped)
+#   divingmap-server-<tag>-linux-x86_64.tar.gz.sha256   its checksum, for `sha256sum -c`
+#
+# The binary links every third-party library statically; at run time it needs only the system's glibc and
+# libstdc++ (Ubuntu 24.04 or a distribution at least as new), plus ffmpeg and ffprobe for the video module.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Never cancel a release half-way; a second push of the same tag waits for the first run.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish (linux-x86_64)
+    runs-on: ubuntu-24.04
+    # Without a usable cache every third-party dependency is compiled first.
+    timeout-minutes: 90
+    permissions:
+      # Needed to create the release and upload its files.
+      contents: write
+    env:
+      # The compiler is named explicitly, as backend/README.md recommends.
+      CXX: /usr/bin/clang++
+      CC: /usr/bin/clang
+      # Options of the released build. Use video=0 for a binary that does not need ffmpeg.
+      SCONS_OPTIONS: build=release video=1
+      ASSET: divingmap-server-${{ github.ref_name }}-linux-x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            scons clang ninja-build pkg-config \
+            autoconf automake libtool bison flex linux-libc-dev curl zip unzip tar
+
+      # Restore only: a cache saved by a tag run could not be read by any other run, so saving one would
+      # just use up the repository's cache quota. The packages come from the runs of static-check.yml.
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('backend/vcpkg.json', 'backend/SConstruct') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Build the server
+        # SCONS_OPTIONS is deliberately unquoted: it holds several words.
+        run: scons -C backend -Q $SCONS_OPTIONS
+
+      # A release whose unit tests fail is not published.
+      - name: Run the unit tests
+        run: scons -C backend -Q $SCONS_OPTIONS test
+
+      - name: Package
+        run: |
+          binary="$(find backend/build -type f -name divingmap-server)"
+          [ "$(printf '%s\n' "$binary" | wc -l)" -eq 1 ] && [ -n "$binary" ] \
+            || { echo "ERROR: expected exactly one divingmap-server, found: $binary" >&2; exit 1; }
+          mkdir -p package
+          strip -o package/divingmap-server "$binary"
+          file package/divingmap-server
+          ldd package/divingmap-server
+          tar -C package -czf "$ASSET.tar.gz" divingmap-server
+          sha256sum "$ASSET.tar.gz" | tee "$ASSET.tar.gz.sha256"
+
+      # The gh command line tool is preinstalled on GitHub's runners. When the release already exists (the
+      # workflow was run again for the same tag), its files are replaced.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET.tar.gz" "$ASSET.tar.gz.sha256" --clobber
+          else
+            gh release create "$TAG" "$ASSET.tar.gz" "$ASSET.tar.gz.sha256" \
+              --title "$TAG" --generate-notes --verify-tag
+          fi
+
+      - name: Upload the vcpkg log when something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-vcpkg-install-log
+          path: backend/build/vcpkg-install.log
+          if-no-files-found: ignore
