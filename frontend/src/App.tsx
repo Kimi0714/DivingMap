@@ -11,7 +11,7 @@ import { MapView } from "./MapView";
 /**
  * @brief Root component: sets up the providers and lays out the page header and the map.
  *
- * @returns FeaturesProvider > AuthProvider > the page: a header (title and AccountMenu) above the MapView.
+ * @returns FeaturesProvider > AuthProvider > the page: a header (logo and AccountMenu) above the MapView.
  */
 export function App() {
   return (
@@ -21,7 +21,11 @@ export function App() {
       <AuthProvider>
         <div className="app">
           <header className="app-header">
-            <h1>Diving Map</h1>
+            {/* The logo is a line drawing of a diver heading down: "Diving" is the head, twin tanks, body and
+                fin; in "MAP" below, M and A are a rolling seabed and P is a pennant marking a dive site. */}
+            <h1 className="app-logo">
+              <img src="/brand/diving-map-logo-dark.svg" alt="Diving Map" />
+            </h1>
             <div className="app-header-right">
               <AccountMenu />
             </div>
